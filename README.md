@@ -212,3 +212,52 @@ pytest tests/acceptance -v
 #### Что сознательно упрощено
 
 Не менее пяти пунктов: что срезано тобой и что из-за этого сломается при росте нагрузки, данных или числа пользователей.
+
+---
+
+## Реализация сервиса
+
+### Запуск
+
+```bash
+cp .env.example .env          # при необходимости поменяй JWT_SECRET и пароли
+docker compose up -d --build  # поднимает postgres, calendar и api
+```
+
+`api` применяет миграции (`alembic upgrade head`) в `entrypoint.sh` при старте.
+Сервис доступен на `http://localhost:8000/api/v1`, заглушка календаря — на `http://localhost:9000`.
+Остановить: `docker compose down`; сбросить базу: `docker compose down -v`.
+
+### Тесты
+
+```bash
+# приёмочные (нужен поднятый compose)
+BASE_URL=http://localhost:8000/api/v1 \
+CALENDAR_STUB_URL=http://localhost:9000 \
+pytest tests/acceptance -v
+
+# собственные (тоже нужен поднятый compose, интернет не используется)
+BASE_URL=http://localhost:8000/api/v1 pytest tests/test_own.py -v
+```
+
+### Устройство
+
+- `app/routers/` — HTTP-слой: только приём запроса и вызов сервиса.
+- `app/services/` — бизнес-логика и границы транзакций; не знает про HTTP.
+- `app/repositories/` — запросы к БД без `commit()`.
+- `app/errors.py` — доменные исключения; перевод в HTTP-коды в одном месте (`app/main.py`).
+- `app/calendar.py` — асинхронный клиент производственного календаря (`httpx`, таймауты, повторы, кеш, запасное правило пн–пт).
+- `app/tasks.py` — фоновая отмена `pending`-броней старше 15 минут.
+- `alembic/versions/` — схема, сиды пользователей `alice`/`bob`/`admin` и exclusion constraint `bookings_no_overlap`.
+- `DECISIONS.md` — вопросы к заказчику, журнал решений и сознательные упрощения.
+
+### Индивидуальное расширение: оборудование переговорок
+
+- `GET /equipment` — справочник типов (`board`, `projector`, `video_conference`).
+- `GET /equipment/{equipment_name}/resources` — фильтр переговорок по оборудованию.
+- `GET /resources/{resource_id}/equipment` — оборудование переговорки.
+- `PUT /resources/{resource_id}/equipment` — замена набора (только администратор).
+  Конфликтное правило: пока у переговорки есть активные брони (`pending`/`confirmed`),
+  замена возвращает `409 RESOURCE_EQUIPMENT_LOCKED`; неизвестный тип — `422 UNKNOWN_EQUIPMENT`.
+
+Контракт расширения описан в `openapi.yaml` (раздел `paths` и схемы `Equipment*`).

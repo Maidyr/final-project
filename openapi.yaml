@@ -27,6 +27,11 @@ tags:
     description: Брони
   - name: system
     description: Служебные операции
+  - name: equipment
+    description: |
+      Расширение: оборудование переговорок (проектор, доска, ВКС).
+      Набор оборудования меняется только администратором и только пока
+      у переговорки нет активных броней.
 
 paths:
 
@@ -334,6 +339,156 @@ paths:
         "409":
           $ref: "#/components/responses/Conflict"
 
+  /equipment:
+    get:
+      tags: [equipment]
+      operationId: listEquipmentCatalog
+      summary: Справочник допустимых типов оборудования
+      responses:
+        "200":
+          description: Список типов оборудования
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EquipmentCatalog"
+              example:
+                equipment: [board, projector, video_conference]
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+
+  /equipment/{equipment_name}/resources:
+    get:
+      tags: [equipment]
+      operationId: listResourcesByEquipment
+      summary: Переговорки с заданным оборудованием
+      parameters:
+        - $ref: "#/components/parameters/EquipmentName"
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Offset"
+      responses:
+        "200":
+          description: Страница переговорок
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResourceList"
+              example:
+                data:
+                  - id: 1
+                    name: "Зал 1"
+                    capacity: 8
+                    is_active: true
+                    created_at: "2026-09-01T09:00:00+03:00"
+                pagination:
+                  total: 1
+                  limit: 20
+                  offset: 0
+                  has_more: false
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "422":
+          description: Неизвестный тип оборудования
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error:
+                  code: UNKNOWN_EQUIPMENT
+                  message: "Неизвестный тип оборудования"
+                  details:
+                    - field: equipment
+                      issue: enum
+                      message: "Неизвестное оборудование: teleporter"
+                  request_id: "req_1c2d3e4f"
+
+  /resources/{resource_id}/equipment:
+    get:
+      tags: [equipment]
+      operationId: getResourceEquipment
+      summary: Оборудование переговорки
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      responses:
+        "200":
+          description: Набор оборудования переговорки
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResourceEquipment"
+              example:
+                resource_id: 1
+                equipment: [board, projector]
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    put:
+      tags: [equipment]
+      operationId: replaceResourceEquipment
+      summary: Заменить набор оборудования переговорки
+      description: |
+        Доступно только администратору. Если у переговорки есть активные
+        брони (pending или confirmed), набор менять нельзя — 409
+        RESOURCE_EQUIPMENT_LOCKED. Повторное перечисление тех же типов
+        допустимо и считается заменой (идемпотентно).
+      parameters:
+        - $ref: "#/components/parameters/ResourceId"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/EquipmentUpdateRequest"
+            example:
+              equipment: [projector, board]
+      responses:
+        "200":
+          description: Новый набор оборудования
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ResourceEquipment"
+              example:
+                resource_id: 1
+                equipment: [board, projector]
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: У переговорки есть активные брони
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error:
+                  code: RESOURCE_EQUIPMENT_LOCKED
+                  message: "Нельзя изменить оборудование переговорки с активными бронями"
+                  details:
+                    - field: resource_id
+                      issue: business_rule
+                      message: "У переговорки есть активные брони"
+                  request_id: "req_5a6b7c8d"
+        "422":
+          description: Неизвестный тип оборудования
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+              example:
+                error:
+                  code: UNKNOWN_EQUIPMENT
+                  message: "Неизвестный тип оборудования"
+                  details:
+                    - field: equipment
+                      issue: enum
+                      message: "Неизвестное оборудование: teleporter"
+                  request_id: "req_9e0f1a2b"
+
   /health:
     get:
       tags: [system]
@@ -408,6 +563,16 @@ components:
         type: string
         format: uuid
       example: "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+
+    EquipmentName:
+      name: equipment_name
+      in: path
+      required: true
+      description: Машинное имя типа оборудования из справочника.
+      schema:
+        type: string
+        enum: [board, projector, video_conference]
+      example: projector
 
   schemas:
 
@@ -597,6 +762,49 @@ components:
           type: string
           const: ok
 
+    EquipmentCatalog:
+      type: object
+      required: [equipment]
+      properties:
+        equipment:
+          type: array
+          items:
+            $ref: "#/components/schemas/EquipmentType"
+          description: Отсортированный список допустимых типов оборудования.
+
+    EquipmentType:
+      type: string
+      enum: [board, projector, video_conference]
+      description: |
+        Тип оборудования: доска, проектор или система видеоконференцсвязи.
+
+    EquipmentUpdateRequest:
+      type: object
+      required: [equipment]
+      properties:
+        equipment:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/EquipmentType"
+          description: |
+            Полный новый набор оборудования. Повторы схлопываются,
+            порядок нормализуется (сортировка по имени).
+      examples:
+        - equipment: [projector, board]
+
+    ResourceEquipment:
+      type: object
+      required: [resource_id, equipment]
+      properties:
+        resource_id:
+          type: integer
+          format: int64
+        equipment:
+          type: array
+          items:
+            $ref: "#/components/schemas/EquipmentType"
+
     ErrorDetail:
       type: object
       required: [field, issue, message]
@@ -639,6 +847,8 @@ components:
                 - INVALID_STATE
                 - INVALID_REQUEST
                 - INTERNAL_ERROR
+                - UNKNOWN_EQUIPMENT
+                - RESOURCE_EQUIPMENT_LOCKED
             message:
               type: string
             details:
