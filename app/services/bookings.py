@@ -19,11 +19,13 @@ from app.errors import (
     ResourceInactiveError,
     ResourceNotFoundError,
     SlotTakenError,
+    UnauthorizedError,
     ValidationDomainError,
 )
 from app.models import Booking, IdempotencyKey
 from app.repositories.bookings import BookingRepository, IdempotencyRepository
 from app.repositories.resources import ResourceRepository
+from app.repositories.users import UserRepository
 from app.schemas import (
     MSK,
     BookingList,
@@ -55,6 +57,7 @@ class BookingService:
         self._bookings = BookingRepository(session)
         self._idempotency = IdempotencyRepository(session)
         self._resources = ResourceRepository(session)
+        self._users = UserRepository(session)
         self._calendar = calendar
         self._settings = settings or Settings()
 
@@ -65,7 +68,12 @@ class BookingService:
             raise ValidationDomainError(
                 details=[_detail("starts_at", "format", "Нужны даты со смещением часового пояса")]
             )
-        starts_msk = starts.astimezone(MSK)
+        try:
+            starts_msk = starts.astimezone(MSK)
+        except (OverflowError, OSError, ValueError) as error:
+            raise ValidationDomainError(
+                details=[_detail("starts_at", "format", "Дата вне допустимого диапазона")]
+            ) from error
         details: list[dict[str, str]] = []
         if ends <= starts:
             details.append(_detail("ends_at", "business_rule", "Конец должен быть позже начала"))
@@ -106,6 +114,11 @@ class BookingService:
                 "Слишком длинный Idempotency-Key",
                 details=[_detail("Idempotency-Key", "max_length", "Не длиннее 64 символов")],
             )
+        if "\x00" in idem_key:
+            raise InvalidRequestError(
+                "Недопустимый Idempotency-Key",
+                details=[_detail("Idempotency-Key", "format", "Запрещены нулевые символы")],
+            )
         canonical = json.dumps(payload.model_dump(mode="json"), sort_keys=True, ensure_ascii=False)
         request_hash = hashlib.sha256(canonical.encode()).hexdigest()
 
@@ -141,6 +154,11 @@ class BookingService:
                         raise BookingNotFoundError()
                     return booking
 
+                # Блокируем строку пользователя, чтобы проверка лимита и вставка
+                # брони были атомарны для всех одновременных запросов.
+                user = await self._users.get_for_update(user_id)
+                if user is None:
+                    raise UnauthorizedError()
                 resource = await self._resources.get(payload.resource_id)
                 if resource is None:
                     raise ResourceNotFoundError()
@@ -243,6 +261,7 @@ class BookingService:
         )
 
     async def confirm(self, user_id: int, booking_id: int) -> Booking:
+        expired = False
         async with self._session.begin():
             booking = await self._bookings.get(booking_id)
             if booking is None:
@@ -254,9 +273,25 @@ class BookingService:
                     "Подтвердить можно только бронь в статусе pending",
                     details=[_detail("status", "business_rule", f"Текущий статус: {booking.status}")],
                 )
-            booking.status = "confirmed"
-            await self._session.flush()
-            return booking
+            now = datetime.now(timezone.utc)
+            deadline = booking.created_at + timedelta(
+                minutes=self._settings.pending_timeout_minutes
+            )
+            if now >= deadline:
+                # Не ждём фоновую задачу: фиксируем отмену и сообщаем клиенту.
+                booking.status = "cancelled"
+                await self._session.flush()
+                expired = True
+            else:
+                booking.status = "confirmed"
+                await self._session.flush()
+                return booking
+        if expired:
+            raise InvalidStateError(
+                "Бронь истекла и была отменена",
+                details=[_detail("status", "business_rule", "Время на подтверждение истекло")],
+            )
+        raise InvalidStateError("Не удалось подтвердить бронь")
 
     async def cancel(self, user_id: int, booking_id: int) -> Booking:
         async with self._session.begin():

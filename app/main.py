@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from contextlib import asynccontextmanager, suppress
 from typing import Any
 from uuid import uuid4
@@ -19,6 +20,7 @@ from app.settings import get_settings
 from app.tasks import expire_pending_bookings_loop
 
 API_PREFIX = "/api/v1"
+REQUEST_ID_PATTERN = re.compile(r"^[A-Za-z0-9._-]{1,128}$")
 
 
 def _request_id(request: Request) -> str:
@@ -72,7 +74,11 @@ app = FastAPI(title="Meeting Room Booking API", version="1.0.0", lifespan=lifesp
 
 @app.middleware("http")
 async def add_request_id(request: Request, call_next):
-    request.state.request_id = request.headers.get("X-Request-ID") or uuid4().hex
+    incoming = request.headers.get("X-Request-ID", "")
+    if REQUEST_ID_PATTERN.fullmatch(incoming):
+        request.state.request_id = incoming
+    else:
+        request.state.request_id = uuid4().hex
     response = await call_next(request)
     response.headers["X-Request-ID"] = request.state.request_id
     return response

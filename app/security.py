@@ -33,6 +33,11 @@ def verify_password(password: str, stored: str) -> bool:
     return hmac.compare_digest(digest.hex(), expected)
 
 
+# Фиктивный хеш нужен, чтобы проверка пароля для несуществующего пользователя
+# занимала столько же времени, сколько для существующего.
+DUMMY_PASSWORD_HASH = hash_password("dummy-password-for-timing")
+
+
 def _b64encode(data: bytes) -> str:
     return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
 

@@ -214,3 +214,31 @@ async def test_user_cannot_read_someone_elses_booking():
             assert foreign.json()["error"]["code"] == "FORBIDDEN"
         finally:
             await alice.post(f"/bookings/{booking_id}/cancel")
+
+
+async def test_bad_dates_and_nul_bytes_return_422():
+    admin, _ = await _auth_client("admin")
+    alice, _ = await _auth_client("alice")
+    async with admin, alice:
+        resource_id = await _create_resource(admin)
+        extreme = {
+            "resource_id": resource_id,
+            "starts_at": "9999-12-31T23:00:00Z",
+            "ends_at": "9999-12-31T23:30:00Z",
+        }
+        response = await alice.post("/bookings", json=extreme, headers=_idem())
+        assert response.status_code == 422
+        assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+        with_nul = _slot(resource_id)
+        with_nul["comment"] = "bad\x00comment"
+        response = await alice.post("/bookings", json=with_nul, headers=_idem())
+        assert response.status_code == 422
+        assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+async def test_long_request_id_is_not_echoed():
+    async with httpx.AsyncClient(base_url=BASE_URL, timeout=20.0) as client:
+        response = await client.get("/health", headers={"X-Request-ID": "A" * 20000})
+    assert response.status_code == 200
+    assert len(response.headers["X-Request-ID"]) <= 128

@@ -220,9 +220,13 @@ pytest tests/acceptance -v
 ### Запуск
 
 ```bash
-cp .env.example .env          # при необходимости поменяй JWT_SECRET и пароли
+cp .env.example .env
+# обязательно замени JWT_SECRET на случайную строку не короче 32 символов:
+python3 -c "import secrets; print(secrets.token_hex(32))"
 docker compose up -d --build  # поднимает postgres, calendar и api
 ```
+
+Сервис не стартует, если `JWT_SECRET` оставлен значением по умолчанию или короче 32 символов.
 
 `api` применяет миграции (`alembic upgrade head`) в `entrypoint.sh` при старте.
 Сервис доступен на `http://localhost:8000/api/v1`, заглушка календаря — на `http://localhost:9000`.

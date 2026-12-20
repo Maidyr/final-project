@@ -12,9 +12,20 @@ def _to_msk(value: Any) -> Any:
     return value
 
 
+def _no_nul(value: str) -> str:
+    if "\x00" in value:
+        raise ValueError("Строка не должна содержать нулевой символ")
+    return value
+
+
 class TokenRequest(BaseModel):
     username: str = Field(min_length=1, max_length=64)
     password: str = Field(min_length=1, max_length=128)
+
+    @field_validator("username")
+    @classmethod
+    def _username_no_nul(cls, value: str) -> str:
+        return _no_nul(value)
 
 
 class TokenResponse(BaseModel):
@@ -26,6 +37,11 @@ class CreateResourceRequest(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     capacity: int = Field(ge=1, le=500)
     is_active: bool = True
+
+    @field_validator("name")
+    @classmethod
+    def _name_no_nul(cls, value: str) -> str:
+        return _no_nul(value)
 
 
 class ResourceOut(BaseModel):
@@ -60,6 +76,23 @@ class CreateBookingRequest(BaseModel):
     starts_at: datetime
     ends_at: datetime
     comment: str | None = Field(default=None, max_length=500)
+
+    @field_validator("starts_at", "ends_at")
+    @classmethod
+    def _date_in_supported_range(cls, value: datetime) -> datetime:
+        if value.tzinfo is not None:
+            try:
+                value.astimezone(MSK)
+            except (OverflowError, OSError, ValueError) as error:
+                raise ValueError("Дата вне допустимого диапазона") from error
+        return value
+
+    @field_validator("comment")
+    @classmethod
+    def _comment_no_nul(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return _no_nul(value)
 
 
 class BookingOut(BaseModel):
